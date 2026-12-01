@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 func main() {
 	ctx := context.Background()
 	router := gin.Default()
+	router.Use(corsMiddleware())
 
 	// Initialize database connection
 	pool, err := db_config.DBConnection(ctx)
@@ -106,9 +108,19 @@ func main() {
 	}
 	indexPath := filepath.Join(frontendDirectory, "index.html")
 	if _, err := os.Stat(indexPath); err == nil {
-		router.Static("/static", frontendDirectory)
+		assetsPath := filepath.Join(frontendDirectory, "assets")
+		if _, assetsErr := os.Stat(assetsPath); assetsErr == nil {
+			router.Static("/assets", assetsPath)
+		}
 		router.GET("/", func(c *gin.Context) {
 			c.File(indexPath)
+		})
+		router.NoRoute(func(c *gin.Context) {
+			if c.Request.Method == http.MethodGet && strings.Contains(c.GetHeader("Accept"), "text/html") {
+				c.File(indexPath)
+				return
+			}
+			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		})
 	} else {
 		router.GET("/", func(c *gin.Context) {
@@ -141,5 +153,41 @@ func main() {
 	defer cancel()
 	if err := server.Shutdown(shutdownContext); err != nil {
 		log.Printf("server shutdown: %v", err)
+	}
+}
+
+func corsMiddleware() gin.HandlerFunc {
+	configuredOrigins := os.Getenv("CORS_ALLOWED_ORIGINS")
+	if configuredOrigins == "" {
+		configuredOrigins = "https://iot.zeptac.com,http://localhost:5173"
+	}
+
+	allowedOrigins := make(map[string]struct{})
+	for _, origin := range strings.Split(configuredOrigins, ",") {
+		if trimmed := strings.TrimSpace(origin); trimmed != "" {
+			allowedOrigins[trimmed] = struct{}{}
+		}
+	}
+
+	return func(c *gin.Context) {
+		origin := c.GetHeader("Origin")
+		if _, allowed := allowedOrigins[origin]; allowed {
+			c.Header("Access-Control-Allow-Origin", origin)
+			c.Header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+			c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			c.Header("Access-Control-Max-Age", "86400")
+			c.Header("Vary", "Origin")
+		}
+
+		if c.Request.Method == http.MethodOptions {
+			if _, allowed := allowedOrigins[origin]; !allowed {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+
+		c.Next()
 	}
 }
